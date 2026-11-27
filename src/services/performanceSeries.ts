@@ -1,3 +1,9 @@
+import {
+  intervalOptions,
+  parseIsoDate,
+  type ChartInterval,
+} from '../components/stockMarket.types';
+
 /**
  * Cash-flow point used to build a time-weighted performance series.
  * `costBasis` deltas approximate external capital flows (buys/sells).
@@ -255,4 +261,49 @@ export function returnOnCostPercent(value: number, costBasis: number): number {
   if (costBasis <= 1e-9) return 0;
   const pct = ((value - costBasis) / costBasis) * 100;
   return Number.isFinite(pct) ? pct : 0;
+}
+
+/**
+ * Cash-flow-adjusted period P&L between two marks (header % / $).
+ * Gain excludes money put in or taken out; % is on starting value plus net new money.
+ */
+export function periodPerformance(
+  start: { value: number; costBasis: number },
+  end: { value: number; costBasis: number },
+): { gain: number; gainPercent: number; positive: boolean } {
+  const netInvested = end.costBasis - start.costBasis;
+  const gain = end.value - start.value - netInvested;
+  const capitalBase = start.value + Math.max(netInvested, 0);
+  const gainPercent = capitalBase > 0 ? (gain / capitalBase) * 100 : 0;
+
+  return { gain, gainPercent, positive: gain >= 0 };
+}
+
+/**
+ * Daily points inside a 1W / 1M / YTD / 1Y / MAX window, ending at the latest point.
+ * Falls back to the whole series when the window would be empty. Not for 1D.
+ */
+export function sliceSeriesForInterval<T extends { date: string }>(
+  series: T[],
+  interval: ChartInterval,
+): T[] {
+  if (series.length === 0 || interval === 'MAX') return series;
+
+  const latestDate = parseIsoDate(series[series.length - 1].date);
+  let startDate: Date | null = null;
+
+  if (interval === 'YTD') {
+    startDate = new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
+  } else {
+    const selected = intervalOptions.find((o) => o.key === interval);
+    if (selected?.days) {
+      startDate = new Date(latestDate);
+      startDate.setUTCDate(startDate.getUTCDate() - selected.days);
+    }
+  }
+
+  if (!startDate) return series;
+  const from = startDate;
+  const sliced = series.filter((p) => parseIsoDate(p.date) >= from);
+  return sliced.length > 0 ? sliced : series;
 }

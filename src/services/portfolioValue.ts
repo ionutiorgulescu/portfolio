@@ -14,6 +14,7 @@ import {
   type FxRates,
   type FxSeriesByCurrency,
 } from './fx';
+import { addToGroup, type CompositionGroupKey, type GroupValues } from './compositionGroups';
 
 export type PortfolioValueOptions = {
   /** ticker → listing currency */
@@ -32,6 +33,8 @@ export type PortfolioValueOptions = {
    * Used to value holdings at cost when a market quote is missing.
    */
   dailyTickerCost?: DailyTickerCost;
+  /** ticker → composition group; when set, each point also carries `groups`. */
+  tickerGroup?: Map<string, CompositionGroupKey>;
 };
 
 /**
@@ -57,6 +60,7 @@ export function computePortfolioValue(
     fxRates = new Map(),
     convertCurrencies = [],
     dailyTickerCost,
+    tickerGroup,
   } = options;
   const result: PortfolioDataPoint[] = [];
 
@@ -64,27 +68,30 @@ export function computePortfolioValue(
     let totalValue = 0;
     const costs = dailyTickerCost?.get(date);
     const dayFx = fxRatesOnDate(fxByDate, date, fxRates, convertCurrencies);
+    const groups: GroupValues | undefined = tickerGroup ? {} : undefined;
 
     for (const [ticker, shares] of holdings) {
       const currency = tickerCurrency?.get(ticker);
       const fx = fxRateFor(currency, dayFx, convertCurrencies);
       const marketPrice = priceMatrix.get(ticker)?.get(date);
-
-      if (marketPrice !== undefined && marketPrice > 0) {
-        totalValue += shares * marketPrice * fx;
-        continue;
-      }
-
-      // No usable market quote — value at remaining lot cost (same FX treatment).
       const cost = costs?.get(ticker);
-      if (cost !== undefined && cost > 0) {
-        totalValue += cost * fx;
+
+      let tickerValue = 0;
+      if (marketPrice !== undefined && marketPrice > 0) {
+        tickerValue = shares * marketPrice * fx;
+      } else if (cost !== undefined && cost > 0) {
+        // No usable market quote — value at remaining lot cost (same FX treatment).
+        tickerValue = cost * fx;
       }
+      totalValue += tickerValue;
+
+      const group = tickerGroup?.get(ticker);
+      if (groups && group) addToGroup(groups, group, tickerValue, (cost ?? 0) * fx);
     }
 
     const costBasis = sumCostBasis(dailyCostBasis.get(date), dayFx, convertCurrencies);
 
-    result.push({ date, value: totalValue, costBasis });
+    result.push({ date, value: totalValue, costBasis, groups });
   }
 
   return result;

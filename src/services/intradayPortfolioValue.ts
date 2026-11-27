@@ -1,12 +1,15 @@
 import type { Currency } from '../types/positions';
 import type { StockBarWithDate } from '../hooks/useStockData';
 import { fxRateFor, type ForeignCurrency, type FxRates } from './fx';
+import { addToGroup, type CompositionGroupKey, type GroupValues } from './compositionGroups';
 
 export type IntradayPortfolioPoint = {
   t: number;
   date: string;
   value: number;
   costBasis: number;
+  /** Per composition group split (USD); only built for the 'all' view. */
+  groups?: GroupValues;
 };
 
 export type IntradayPortfolioOptions = {
@@ -26,6 +29,8 @@ export type IntradayPortfolioOptions = {
   seedPrices?: Map<string, number>;
   /** Remaining lot cost (native) — last-resort mark when no quote exists. */
   tickerCost?: Map<string, number>;
+  /** ticker → composition group; when set, each point also carries `groups`. */
+  tickerGroup?: Map<string, CompositionGroupKey>;
 };
 
 /**
@@ -70,6 +75,7 @@ export function computeIntradayPortfolioValue(
     windowEnd,
     seedPrices,
     tickerCost,
+    tickerGroup,
   } = options;
   if (holdings.size === 0 || !(windowEnd >= windowStart)) return [];
 
@@ -139,6 +145,7 @@ export function computeIntradayPortfolioValue(
 
     let totalValue = 0;
     let pricedAny = false;
+    const groups: GroupValues | undefined = tickerGroup ? {} : undefined;
 
     for (const [ticker, shares] of holdings) {
       let price = lastPrice.get(ticker);
@@ -151,8 +158,14 @@ export function computeIntradayPortfolioValue(
       const fx = fxRateFor(currency, fxRates, convertCurrencies);
       if (!(fx > 0)) continue;
 
-      totalValue += shares * price * fx;
+      const tickerValue = shares * price * fx;
+      totalValue += tickerValue;
       pricedAny = true;
+
+      const group = tickerGroup?.get(ticker);
+      if (groups && group) {
+        addToGroup(groups, group, tickerValue, (tickerCost?.get(ticker) ?? 0) * fx);
+      }
     }
 
     if (!pricedAny) continue;
@@ -162,6 +175,7 @@ export function computeIntradayPortfolioValue(
       date: formatDate(t),
       value: totalValue,
       costBasis,
+      groups,
     });
   }
 

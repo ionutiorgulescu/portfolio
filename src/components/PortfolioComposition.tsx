@@ -17,7 +17,12 @@ import {
 } from '../hooks/usePortfolioComposition';
 import { useStockLogos } from '../hooks/useStockLogos';
 import { useValuesVisibility } from '../contexts/ValuesVisibilityContext';
-import { Currency, TransactionType } from '../types/positions';
+import {
+  useCompositionGroupPerformance,
+  type GroupPeriodPerformance,
+} from '../hooks/useCompositionGroupPerformance';
+import { groupKeyFor, type CompositionGroupKey } from '../services/compositionGroups';
+import type { ChartInterval } from './stockMarket.types';
 import type { NewPosition } from '../schemas/positionSchema';
 import { isBvbListing } from '../utils/bvbFavicon';
 import type { CompositionFilter } from './FilterControl';
@@ -55,8 +60,6 @@ function RowSkeleton() {
   );
 }
 
-type CompositionGroupKey = Exclude<CompositionFilter, 'all'>;
-
 type CompositionGroup = {
   key: CompositionGroupKey;
   label: string;
@@ -75,17 +78,10 @@ const GROUP_META: { key: CompositionGroupKey; label: string; icon: ReactNode }[]
   { key: 'bvb', label: 'BVB', icon: <AccountBalanceIcon fontSize="small" /> },
 ];
 
-function groupKeyFor(row: TickerComposition): CompositionGroupKey {
-  if (row.transactionType === TransactionType.Crypto) return 'crypto';
-  if (row.currency === Currency.RON) return 'bvb';
-  if (row.transactionType === TransactionType.Etf) return 'etf';
-  return 'stock';
-}
-
 /** Rolls the 'all' composition (values already in USD) up into Stocks / ETF / Crypto / BVB. */
 function buildGroups(rows: TickerComposition[]): CompositionGroup[] {
   const groups = GROUP_META.map((meta) => {
-    const members = rows.filter((row) => groupKeyFor(row) === meta.key);
+    const members = rows.filter((row) => groupKeyFor(row.transactionType, row.currency) === meta.key);
     const costBasis = members.reduce((sum, row) => sum + row.costBasis, 0);
     const currentValue = members.reduce((sum, row) => sum + row.currentValue, 0);
     return {
@@ -106,18 +102,26 @@ function formatUsd(value: number): string {
 
 function CompositionGroupRow({
   group,
+  period,
+  periodLoading,
   showPercent,
   onTogglePercent,
   onSelect,
 }: {
   group: CompositionGroup;
+  /** P&L over the chart's selected range; falls back to gain on cost when missing. */
+  period: GroupPeriodPerformance | undefined;
+  periodLoading: boolean;
   showPercent: boolean;
   onTogglePercent: () => void;
   onSelect?: (key: CompositionGroupKey) => void;
 }) {
   const { valuesHidden } = useValuesVisibility();
-  const gainPositive = group.gainLoss >= 0;
-  const gainLossPercent = group.costBasis !== 0 ? (group.gainLoss / group.costBasis) * 100 : 0;
+  const gain = period?.gain ?? group.gainLoss;
+  const gainPercent = period
+    ? period.gainPercent
+    : group.costBasis !== 0 ? (group.gainLoss / group.costBasis) * 100 : 0;
+  const gainPositive = gain >= 0;
 
   return (
     <Box
@@ -190,6 +194,8 @@ function CompositionGroupRow({
       >
         {valuesHidden ? (
           <LockOutlinedIcon sx={{ fontSize: 18, color: color.textSubtle }} />
+        ) : periodLoading ? (
+          <Skeleton width={72} height={18} />
         ) : (
           <Typography
             fontWeight={600}
@@ -204,8 +210,8 @@ function CompositionGroupRow({
           >
             {gainPositive ? '↑' : '↓'}{' '}
             {showPercent
-              ? `${gainPositive ? '+' : ''}${gainLossPercent.toFixed(2)}%`
-              : `${gainPositive ? '+' : ''}${formatUsd(group.gainLoss)}`}
+              ? `${gainPositive ? '+' : ''}${gainPercent.toFixed(2)}%`
+              : `${gainPositive ? '+' : ''}${formatUsd(gain)}`}
           </Typography>
         )}
         <Typography
@@ -227,6 +233,8 @@ function CompositionGroupRow({
 type PortfolioCompositionProps = {
   filter: CompositionFilter;
   portfolioId: string;
+  /** Chart range; the grouped 'All' view shows each group's P&L over it. */
+  interval: ChartInterval;
   /** Lets the grouped 'All' view drill into a single filter. */
   onFilterChange?: (filter: CompositionFilter) => void;
 };
@@ -242,9 +250,19 @@ const TitleSx = {
 
 const secondaryTextSx = textSx.secondary;
 
-export function PortfolioComposition({ filter, portfolioId, onFilterChange }: PortfolioCompositionProps) {
+export function PortfolioComposition({
+  filter,
+  portfolioId,
+  interval,
+  onFilterChange,
+}: PortfolioCompositionProps) {
   const queryClient = useQueryClient();
   const { composition, tickers, loading, error } = usePortfolioComposition(filter, portfolioId);
+  const { byGroup, isLoading: periodLoading } = useCompositionGroupPerformance(
+    portfolioId,
+    interval,
+    filter === 'all',
+  );
   // The grouped 'All' view has no per-ticker rows, so it needs no logos.
   const { logosByTicker, loading: logosLoading } = useStockLogos(
     filter === 'all' ? [] : tickers.filter((ticker) => !isBvbListing(ticker)),
@@ -312,6 +330,8 @@ export function PortfolioComposition({ filter, portfolioId, onFilterChange }: Po
           <CompositionGroupRow
             key={group.key}
             group={group}
+            period={byGroup?.get(group.key)}
+            periodLoading={periodLoading}
             showPercent={showPercent}
             onTogglePercent={() => setShowPercent(prev => !prev)}
             onSelect={onFilterChange}

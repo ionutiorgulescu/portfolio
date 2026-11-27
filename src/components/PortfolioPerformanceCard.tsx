@@ -15,16 +15,14 @@ import type { CompositionFilter } from './FilterControl';
 import { usePortfolioPerformance } from '../hooks/usePortfolioPerformance';
 import { usePortfolioIntradayPerformance } from '../hooks/usePortfolioIntradayPerformance';
 import { useValuesVisibility } from '../contexts/ValuesVisibilityContext';
-import {
-  formatNumber,
-  intervalOptions,
-  parseIsoDate,
-} from './stockMarket.types';
+import { formatNumber, parseIsoDate } from './stockMarket.types';
 import type { ChartInterval } from './stockMarket.types';
 import type { PortfolioChartPoint } from './PortfolioChart';
 import {
   buildTimeWeightedSeries,
+  periodPerformance,
   returnOnCostPercent,
+  sliceSeriesForInterval,
   toCumulativeReturnPercent,
 } from '../services/performanceSeries';
 import { color, shadow } from '../theme/cssVars';
@@ -52,31 +50,25 @@ const cardSx = {
   minWidth: 0,
 } as const;
 
-/** Cash-flow-adjusted period P&L on starting market value (header % / $). */
-function computePerformance(
-  start: { value: number; costBasis: number },
-  end: { value: number; costBasis: number },
-) {
-  const netInvested = end.costBasis - start.costBasis;
-  const gain = end.value - start.value - netInvested;
-  const capitalBase = start.value + Math.max(netInvested, 0);
-  const gainPercent = capitalBase > 0 ? (gain / capitalBase) * 100 : 0;
-
-  return { gain, gainPercent, positive: gain >= 0 };
-}
-
 type Props = {
   filter: CompositionFilter;
   portfolioId: string;
   showFooter?: boolean;
+  /** Controlled range; falls back to local state when omitted. */
+  interval?: ChartInterval;
+  onIntervalChange?: (interval: ChartInterval) => void;
 };
 
 export function PortfolioPerformanceCard({
   filter,
   portfolioId,
   showFooter = true,
+  interval: controlledInterval,
+  onIntervalChange,
 }: Props) {
-  const [interval, setInterval] = useState<ChartInterval>('1D');
+  const [localInterval, setLocalInterval] = useState<ChartInterval>('1D');
+  const interval = controlledInterval ?? localInterval;
+  const setInterval = onIntervalChange ?? setLocalInterval;
   const [scrubbedPoint, setScrubbedPoint] = useState<PortfolioChartPoint | null>(null);
   const isIntraday = interval === '1D';
   const {
@@ -104,31 +96,10 @@ export function PortfolioPerformanceCard({
   const isError = isIntraday ? isErrorIntraday : isErrorDaily;
   const error = isIntraday ? intradayError : dailyError;
 
-  const filteredData = useMemo(() => {
-    if (isIntraday) return [];
-    if (allData.length === 0) return [];
-
-    const latestDate = parseIsoDate(allData[allData.length - 1].date);
-    let startDate: Date | null = null;
-
-    if (interval === 'MAX') {
-      return allData;
-    }
-
-    if (interval === 'YTD') {
-      startDate = new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
-    } else {
-      const selected = intervalOptions.find((o) => o.key === interval);
-      if (selected?.days) {
-        startDate = new Date(latestDate);
-        startDate.setUTCDate(startDate.getUTCDate() - selected.days);
-      }
-    }
-
-    if (!startDate) return allData;
-    const sliced = allData.filter((p) => parseIsoDate(p.date) >= startDate!);
-    return sliced.length > 0 ? sliced : allData;
-  }, [allData, interval, isIntraday]);
+  const filteredData = useMemo(
+    () => (isIntraday ? [] : sliceSeriesForInterval(allData, interval)),
+    [allData, interval, isIntraday],
+  );
 
   const chartData = useMemo<PortfolioChartPoint[]>(() => {
     if (isIntraday) {
@@ -201,7 +172,7 @@ export function PortfolioPerformanceCard({
     if (!startPoint || !latestPoint) {
       return { gain: 0, gainPercent: 0, positive: true };
     }
-    return computePerformance(
+    return periodPerformance(
       { value: startPoint.rawValue, costBasis: startPoint.costBasis },
       { value: latestPoint.rawValue, costBasis: latestPoint.costBasis },
     );
@@ -211,7 +182,7 @@ export function PortfolioPerformanceCard({
     if (!startPoint || !activePoint) {
       return { gain: 0, gainPercent: 0, positive: true };
     }
-    return computePerformance(
+    return periodPerformance(
       { value: startPoint.rawValue, costBasis: startPoint.costBasis },
       { value: activePoint.rawValue, costBasis: activePoint.costBasis },
     );

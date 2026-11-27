@@ -1,4 +1,5 @@
 import type { Currency, Position } from './positions';
+import type { GroupValues } from '../services/compositionGroups';
 
 /**
  * A single row from the `positions` table that has been filtered to
@@ -82,6 +83,8 @@ export interface PortfolioDataPoint {
   date: string;      // 'YYYY-MM-DD'
   value: number;     // total USD value of all holdings on this date
   costBasis: number; // Σ (remainingQty × buyPrice) across all open lots on this date
+  /** Per composition group split (USD); only built for the 'all' view. */
+  groups?: GroupValues;
 }
 
 /** Realized P&L for a sell, converted to display currency (USD when mixed). */

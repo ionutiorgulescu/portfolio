@@ -25,6 +25,12 @@ import {
   type FxRates,
 } from '../services/fx';
 import { resolveQuotePrice, type QuoteResult } from '../utils/resolveQuotePrice';
+import {
+  addToGroup,
+  groupKeyFor,
+  type CompositionGroupKey,
+  type GroupValues,
+} from '../services/compositionGroups';
 const INTRADAY_STALE_TIME_MS = 60 * 1000;
 
 const fetchPerformanceTransactions = async (portfolioId: string): Promise<Transaction[]> => {
@@ -116,6 +122,18 @@ export function usePortfolioIntradayPerformance(
     }
     return map;
   }, [transactions]);
+
+  /** Only the 'all' view splits its series by composition group. */
+  const tickerGroup = useMemo(() => {
+    if (filter !== 'all') return undefined;
+    const map = new Map<string, CompositionGroupKey>();
+    for (const tx of transactions) {
+      if (!map.has(tx.ticker_symbol)) {
+        map.set(tx.ticker_symbol, groupKeyFor(tx.transaction_type, tx.currency));
+      }
+    }
+    return map;
+  }, [filter, transactions]);
 
   /** ETF totals are shown in EUR: values are built in USD, then converted at spot. */
   const displayInEur = filter === 'etf';
@@ -273,6 +291,7 @@ export function usePortfolioIntradayPerformance(
         windowEnd,
         seedPrices,
         tickerCost: dailyTickerCost.get(latestHoldings.date),
+        tickerGroup,
       },
     );
 
@@ -286,22 +305,28 @@ export function usePortfolioIntradayPerformance(
 
     let liveValue = 0;
     let usedLivePrice = false;
+    const latestCosts = dailyTickerCost.get(latestHoldings.date);
+    const liveGroups: GroupValues | undefined = tickerGroup ? {} : undefined;
     for (const [ticker, shares] of latestHoldings.holdings) {
       const livePrice = resolveQuotePrice(quoteMap.get(ticker)).price;
       const currency = tickerCurrency.get(ticker);
       const rate = fxRateFor(currency, fxRates, convertCurrencies);
       const tickerFx = rate > 0 ? rate : 1;
 
+      let tickerValue = 0;
       if (livePrice > 0) {
-        liveValue += shares * livePrice * tickerFx;
+        tickerValue = shares * livePrice * tickerFx;
         usedLivePrice = true;
-        continue;
+      } else {
+        const bars = pricesByTicker.get(ticker) ?? [];
+        const last = bars[bars.length - 1];
+        if (last && last.c > 0) tickerValue = shares * last.c * tickerFx;
       }
+      liveValue += tickerValue;
 
-      const bars = pricesByTicker.get(ticker) ?? [];
-      const last = bars[bars.length - 1];
-      if (last && last.c > 0) {
-        liveValue += shares * last.c * tickerFx;
+      const group = tickerGroup?.get(ticker);
+      if (liveGroups && group) {
+        addToGroup(liveGroups, group, tickerValue, (latestCosts?.get(ticker) ?? 0) * tickerFx);
       }
     }
 
@@ -314,6 +339,7 @@ export function usePortfolioIntradayPerformance(
       t: windowEnd,
       value: liveValue,
       costBasis,
+      groups: liveGroups,
     };
     return { ...withSession, data: patched };
   }, [
@@ -328,6 +354,7 @@ export function usePortfolioIntradayPerformance(
     historyByTicker,
     dailyCostBasis,
     dailyTickerCost,
+    tickerGroup,
     convertCurrencies,
     liveFxRates,
     tickerCurrency,

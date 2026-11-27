@@ -13,6 +13,7 @@ import {
 import { usePortfolioContext } from '../contexts/PortfolioContext';
 import { useRegisterPullToRefresh } from '../contexts/PullToRefreshContext';
 import { useLocation } from 'react-router-dom';
+import type { ChartInterval } from '../components/stockMarket.types';
 
 const Dashboard = () => {
   const location = useLocation();
@@ -24,6 +25,9 @@ const Dashboard = () => {
     }
     return getRememberedCompositionFilter();
   });
+
+  // Shared by the chart and the 'All' composition so both show the same range.
+  const [interval, setInterval] = useState<ChartInterval>('1D');
 
   const handleFilterChange = (next: CompositionFilter) => {
     rememberCompositionFilter(next);
@@ -72,10 +76,13 @@ const Dashboard = () => {
         filter={filter}
         portfolioId={selectedPortfolioId}
         showFooter={false}
+        interval={interval}
+        onIntervalChange={setInterval}
       />
       <PortfolioComposition
         filter={filter}
         portfolioId={selectedPortfolioId}
+        interval={interval}
         onFilterChange={handleFilterChange}
       />
     </Box>
