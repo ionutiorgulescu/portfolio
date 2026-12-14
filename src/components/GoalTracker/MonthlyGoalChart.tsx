@@ -9,11 +9,12 @@ import {
   Tooltip,
   ReferenceLine,
   ResponsiveContainer,
-  Cell,
 } from 'recharts';
+import type { BarShapeProps } from 'recharts/types/cartesian/Bar';
 import type { TooltipContentProps } from 'recharts/types/component/Tooltip';
 import type { ValueType, NameType } from 'recharts/types/component/DefaultTooltipContent';
-import type { MonthlyData } from '../../hooks/useMonthlyGoal';
+import { GOAL_CATEGORIES, type MonthlyData } from '../../hooks/useMonthlyGoal';
+import type { CompositionGroupKey } from '../../services/compositionGroups';
 import { color, shadow } from '../../theme/cssVars';
 
 interface MonthlyGoalChartProps {
@@ -23,7 +24,11 @@ interface MonthlyGoalChartProps {
   currencySymbol: string;
 }
 
-interface ChartEntry extends MonthlyData {
+type StackKey = CompositionGroupKey | 'shortfallBar';
+
+interface ChartEntry extends MonthlyData, Record<CompositionGroupKey, number> {
+  /** Highest non-empty segment of the stack: the one drawn with a rounded tip. */
+  topKey: StackKey | null;
   totalBuys: number;
   totalSells: number;
   totalInvested: number;
@@ -33,13 +38,19 @@ interface ChartEntry extends MonthlyData {
 }
 
 const GAIN_COLOR = color.gain;
-const SHORTFALL_COLOR = color.goalRemaining;
-const BASE_BAR_COLOR = color.chartBase;
+const SHORTFALL_COLOR = color.categoryRemaining;
 const MUTED = color.textSubtle;
 const TEXT = color.textStrong;
 
+const CATEGORY_META: Record<CompositionGroupKey, { label: string; color: string }> = {
+  stock: { label: 'Stocks', color: color.categoryStock },
+  etf: { label: 'ETF', color: color.categoryEtf },
+  bvb: { label: 'BVB', color: color.categoryBvb },
+  crypto: { label: 'Crypto', color: color.categoryCrypto },
+};
+
 const LEGEND = [
-  { color: GAIN_COLOR, label: 'Goal met' },
+  ...GOAL_CATEGORIES.map((c) => CATEGORY_META[c]),
   { color: SHORTFALL_COLOR, label: 'Remaining' },
 ];
 
@@ -136,6 +147,17 @@ function CustomTooltip({ active, payload, label }: TooltipContentProps<ValueType
               {fmtAmount(entry.totalInvested, sym)}
             </Box>
           </Typography>
+          {GOAL_CATEGORIES.filter((c) => Math.round(entry[c]) > 0).map((c) => (
+            <Box key={c} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, pl: 1 }}>
+              <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: CATEGORY_META[c].color, flexShrink: 0 }} />
+              <Typography sx={{ fontSize: 13, lineHeight: '18px', color: MUTED }}>
+                {CATEGORY_META[c].label}:{' '}
+                <Box component="span" sx={{ fontWeight: 600, color: TEXT }}>
+                  {fmtAmount(entry[c], sym)}
+                </Box>
+              </Typography>
+            </Box>
+          ))}
           {entry.metGoal ? (
             <Typography sx={{ fontSize: 13, lineHeight: '18px', color: GAIN_COLOR }} display="block">
               +{fmtAmount(entry.invested - entry.goal, sym)} above goal
@@ -170,16 +192,32 @@ export function MonthlyGoalChart({ months, goal, loading, currencySymbol }: Mont
     );
   }
 
-  const data: ChartEntry[] = months.map((m) => ({
-    ...m,
-    totalBuys: m.buys,
-    totalSells: m.sells,
-    totalInvested: m.invested,
-    goal,
+  const data: ChartEntry[] = months.map((m) => {
     // Empty months stay blank (no light “remaining” stub).
-    shortfallBar: m.hasData ? m.shortfall : 0,
-    currencySymbol,
-  }));
+    const shortfallBar = m.hasData ? m.shortfall : 0;
+    const stack: [StackKey, number][] = [
+      ...GOAL_CATEGORIES.map((c): [StackKey, number] => [c, m.categories[c]]),
+      ['shortfallBar', shortfallBar],
+    ];
+    const topKey = [...stack].reverse().find(([, v]) => v > 0)?.[0] ?? null;
+    return {
+      ...m,
+      ...m.categories,
+      topKey,
+      totalBuys: m.buys,
+      totalSells: m.sells,
+      totalInvested: m.invested,
+      goal,
+      shortfallBar,
+      currencySymbol,
+    };
+  });
+
+  const segmentShape = (key: StackKey) =>
+    (props: BarShapeProps) => {
+      const entry = props.payload as ChartEntry | undefined;
+      return <RoundedGoalBar {...props} tip={entry?.topKey === key ? 'up' : 'flat'} />;
+    };
 
   const maxValue = Math.max(goal, ...data.map((d) => d.invested + d.shortfallBar), 1);
   const pad = maxValue * 0.12;
@@ -232,39 +270,26 @@ export function MonthlyGoalChart({ months, goal, loading, currencySymbol }: Mont
               strokeDasharray="6 4"
             />
 
-            <Bar
-              dataKey="invested"
-              stackId="goal"
-              shape={(props) => {
-                const entry = props.payload as ChartEntry | undefined;
-                const tip = entry && entry.shortfallBar > 0 ? 'flat' : 'up';
-                return <RoundedGoalBar {...props} tip={tip} />;
-              }}
-              maxBarSize={36}
-              isAnimationActive={false}
-            >
-              {data.map((entry) => (
-                <Cell
-                  key={`invested-${entry.key}`}
-                  fill={!entry.hasData ? 'transparent' : GAIN_COLOR}
-                />
-              ))}
-            </Bar>
+            {GOAL_CATEGORIES.map((c) => (
+              <Bar
+                key={c}
+                dataKey={c}
+                stackId="goal"
+                fill={CATEGORY_META[c].color}
+                shape={segmentShape(c)}
+                maxBarSize={36}
+                isAnimationActive={false}
+              />
+            ))}
 
             <Bar
               dataKey="shortfallBar"
               stackId="goal"
-              shape={(props) => <RoundedGoalBar {...props} tip="up" />}
+              fill={SHORTFALL_COLOR}
+              shape={segmentShape('shortfallBar')}
               maxBarSize={36}
               isAnimationActive={false}
-            >
-              {data.map((entry) => (
-                <Cell
-                  key={`shortfall-${entry.key}`}
-                  fill={entry.shortfallBar > 0 ? SHORTFALL_COLOR : 'transparent'}
-                />
-              ))}
-            </Bar>
+            />
           </BarChart>
         </ResponsiveContainer>
       </Box>
@@ -278,7 +303,6 @@ export function MonthlyGoalChart({ months, goal, loading, currencySymbol }: Mont
                 height: 10,
                 borderRadius: '50%',
                 bgcolor: l.color,
-                border: l.color === SHORTFALL_COLOR ? `1px solid ${BASE_BAR_COLOR}` : undefined,
               }}
             />
             <Typography sx={{ fontSize: 13, lineHeight: '18px', color: MUTED }}>

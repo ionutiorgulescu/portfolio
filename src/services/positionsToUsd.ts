@@ -7,7 +7,7 @@ import { FX_USD_TICKERS, fxOnDate, isForeignCurrency, type ForeignCurrency } fro
  * (nearest available day when the trade date has no bar).
  * Throws when a needed rate is unavailable so totals are never silently understated.
  */
-export async function convertPositionsToUsd(positions: Position[]): Promise<Position[]> {
+export async function convertPositionsToUsd<T extends Position>(positions: T[]): Promise<T[]> {
   const foreign = [
     ...new Set(
       positions

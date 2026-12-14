@@ -45,6 +45,11 @@ export const color = {
   buyBg: 'var(--color-buy-bg)',
   sellBg: 'var(--color-sell-bg)',
   goalRemaining: 'var(--color-goal-remaining)',
+  categoryStock: 'var(--color-category-stock)',
+  categoryEtf: 'var(--color-category-etf)',
+  categoryBvb: 'var(--color-category-bvb)',
+  categoryCrypto: 'var(--color-category-crypto)',
+  categoryRemaining: 'var(--color-category-remaining)',
   danger: 'var(--color-danger)',
   error: 'var(--color-error)',
 

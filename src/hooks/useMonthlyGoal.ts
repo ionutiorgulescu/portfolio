@@ -1,8 +1,21 @@
 import { useQuery } from '@tanstack/react-query';
 import { backend } from '../api/backend';
-import { TransactionType, PositionStatus, type Position } from '../types/positions';
+import { PositionStatus, type Position } from '../types/positions';
 import { ALL_PORTFOLIOS_ID } from '../contexts/PortfolioContext';
 import { convertPositionsToUsd } from '../services/positionsToUsd';
+import { groupKeyFor, type CompositionGroupKey } from '../services/compositionGroups';
+
+/** Stocks / ETF / BVB / Crypto, in the order they stack in the goal chart. */
+export const GOAL_CATEGORIES: CompositionGroupKey[] = ['stock', 'etf', 'bvb', 'crypto'];
+
+export type CategoryAmounts = Record<CompositionGroupKey, number>;
+
+/** A position tagged with its category before FX conversion rewrites RON to USD. */
+export type GoalPosition = Position & { category: CompositionGroupKey };
+
+function emptyCategories(): CategoryAmounts {
+    return { stock: 0, etf: 0, bvb: 0, crypto: 0 };
+}
 
 export type RangeOption = string;
 
@@ -15,6 +28,8 @@ export interface MonthlyData {
     key: string;      // 'YYYY-MM'
     label: string;    // 'Jan '25' or 'Jan'
     invested: number;
+    /** Net invested per category (buys − sells, floored at 0), scaled so the parts sum to `invested`. */
+    categories: CategoryAmounts;
     buys: number;
     sells: number;
     shortfall: number;
@@ -83,23 +98,24 @@ function getRangeDates(range: RangeOption): { from: string; to: string } | null 
 const fetchMonthlyPositions = async (
     portfolioId: string,
     range: RangeOption,
-): Promise<Position[]> => {
+): Promise<GoalPosition[]> => {
     const positions = await backend.listPositions(
         portfolioId === ALL_PORTFOLIOS_ID ? undefined : portfolioId,
     );
 
     const dates = getRangeDates(range);
-    // Stocks, ETFs and BVB (RON) count towards the goal; crypto does not.
-    // EUR and RON trades are restated in USD at the FX rate of their trade date.
-    return convertPositionsToUsd(positions.filter((pos) => {
-        if (pos.transaction_type === TransactionType.Crypto) return false;
-        if (dates && (pos.buy_date < dates.from || pos.buy_date > dates.to)) return false;
-        return true;
-    }));
+    // Stocks, ETFs, BVB (RON) and crypto all count towards the goal.
+    // Category is read before conversion, since EUR and RON trades are then
+    // restated in USD at the FX rate of their trade date.
+    return convertPositionsToUsd(
+        positions
+            .filter((pos) => !dates || (pos.buy_date >= dates.from && pos.buy_date <= dates.to))
+            .map((pos) => ({ ...pos, category: groupKeyFor(pos.transaction_type, pos.currency) })),
+    );
 };
 
 export function aggregateMonthlyData(
-    positions: Position[],
+    positions: GoalPosition[],
     goal: number,
     range: RangeOption,
 ): { months: MonthlyData[]; stats: GoalStats } {
@@ -124,6 +140,18 @@ export function aggregateMonthlyData(
         monthlySellMap.set(key, (monthlySellMap.get(key) ?? 0) + qty * px);
     }
 
+    // Signed net (buys − sells) per month and category.
+    const categoryNetMap = new Map<string, CategoryAmounts>();
+    for (const pos of positions) {
+        const qty = Number(pos.quantity);
+        const px = Number(pos.price);
+        if (!Number.isFinite(qty) || !Number.isFinite(px)) continue;
+        const key = toMonthKey(pos.buy_date);
+        const cats = categoryNetMap.get(key) ?? emptyCategories();
+        cats[pos.category] += (pos.status === PositionStatus.Sell ? -1 : 1) * qty * px;
+        categoryNetMap.set(key, cats);
+    }
+
     const allKeys = buildMonthKeys(range);
 
     const months: MonthlyData[] = allKeys.map(key => {
@@ -133,7 +161,16 @@ export function aggregateMonthlyData(
         const hasData = monthlyMap.has(key) || monthlySellMap.has(key);
         const metGoal = hasData && invested >= goal;
         const shortfall = hasData && !metGoal ? Math.round(goal - invested) : 0;
-        return { key, label: monthLabel(key, range), buys, sells, invested, shortfall, metGoal, hasData };
+
+        // A category sold down below zero can't be drawn; floor it and scale the
+        // rest so the stacked parts still add up to the month's net invested.
+        const net = categoryNetMap.get(key) ?? emptyCategories();
+        const positive = GOAL_CATEGORIES.reduce((sum, c) => sum + Math.max(net[c], 0), 0);
+        const scale = positive > 0 ? invested / positive : 0;
+        const categories = emptyCategories();
+        for (const c of GOAL_CATEGORIES) categories[c] = Math.max(net[c], 0) * scale;
+
+        return { key, label: monthLabel(key, range), buys, sells, invested, categories, shortfall, metGoal, hasData };
     });
 
     const activeMonths = months.filter(m => m.hasData);
