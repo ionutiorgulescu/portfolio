@@ -33,3 +33,5 @@ skills-lock.json
 
 # SQLite (Hono server)
 server/data/
+
+prep.md
