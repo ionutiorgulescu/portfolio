@@ -461,7 +461,9 @@ export function PortfolioCompositionRow({
                             textOverflow: 'ellipsis',
                         }}
                     >
-                        {formatQuantity(row.quantity)} @ {formatCurrency(row.avgCost, row.currency)}
+                        {valuesHidden
+                            ? '•• @ ••••'
+                            : `${formatQuantity(row.quantity)} @ ${formatCurrency(row.avgCost, row.currency)}`}
                     </Typography>
                 </Box>
 
