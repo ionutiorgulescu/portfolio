@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import {
   Box,
   ButtonBase,
@@ -18,6 +24,7 @@ import {
   Bar,
   BarChart,
   Cell,
+  LabelList,
   ReferenceLine,
   ResponsiveContainer,
   XAxis,
@@ -465,9 +472,10 @@ function RoundedPerformanceBar(props: {
   width?: number;
   height?: number;
   fill?: string;
+  fillOpacity?: number | string;
   tip: 'up' | 'down';
 }) {
-  const { x = 0, width = 0, fill, tip } = props;
+  const { x = 0, width = 0, fill, fillOpacity, tip } = props;
   if (!width || !props.height) return null;
 
   // Normalize Recharts' signed-height rect into top/bottom in SVG space.
@@ -491,7 +499,7 @@ function RoundedPerformanceBar(props: {
       `L ${x + width},${bottom}`,
       'Z',
     ].join(' ');
-    return <path d={d} fill={fill} />;
+    return <path d={d} fill={fill} fillOpacity={fillOpacity} />;
   }
 
   // Below zero — inverted: round the bottom tip, flat on the zero line.
@@ -504,8 +512,10 @@ function RoundedPerformanceBar(props: {
     `Q ${x},${bottom} ${x},${bottom - radius}`,
     'Z',
   ].join(' ');
-  return <path d={d} fill={fill} />;
+  return <path d={d} fill={fill} fillOpacity={fillOpacity} />;
 }
+
+const CHART_MARGIN = { top: 26, right: 4, left: 4, bottom: 4 };
 
 function PerformanceBarChart({
   bars,
@@ -519,16 +529,47 @@ function PerformanceBarChart({
   const maxBelow = Math.min(...bars.map((bar) => bar.below), -1);
   const pad = Math.max(maxAbove, Math.abs(maxBelow)) * 0.12;
 
+  // Tapped bar; tied to the `bars` it was picked from so a period / crypto /
+  // visibility change clears it without an effect.
+  const [selection, setSelection] = useState<{
+    bars: ChartBarPoint[];
+    index: number;
+  } | null>(null);
+  const selectedIndex = selection?.bars === bars ? selection.index : null;
+
+  // Map the tap's x onto the equal-width category bands. Recharts'
+  // activeTooltipIndex is stale on touch taps that weren't preceded by a hover.
+  const handleChartClick = (event: MouseEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const plotLeft = rect.left + CHART_MARGIN.left;
+    const plotWidth = rect.width - CHART_MARGIN.left - CHART_MARGIN.right;
+    const offset = event.clientX - plotLeft;
+    const index =
+      plotWidth > 0 && offset >= 0 && offset < plotWidth
+        ? Math.floor((offset / plotWidth) * bars.length)
+        : -1;
+    const bar = bars[index];
+    if (!bar || bar.placeholder || index === selectedIndex) {
+      setSelection(null);
+      return;
+    }
+    setSelection({ bars, index });
+  };
+
+  const opacityFor = (index: number) =>
+    selectedIndex == null || selectedIndex === index ? 1 : 0.35;
+
   return (
     <Box
       className="portfolio-chart"
       data-no-pull-refresh
-      sx={{ width: '100%', height: { xs: 200, sm: 240 }, mt: 0.5 }}
+      onClick={handleChartClick}
+      sx={{ width: '100%', height: { xs: 200, sm: 240 }, mt: 0.5, cursor: 'pointer' }}
     >
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={bars}
-          margin={{ top: 8, right: 4, left: 4, bottom: 4 }}
+          margin={CHART_MARGIN}
           barCategoryGap={alternateLabels ? '22%' : '32%'}
           stackOffset="sign"
         >
@@ -563,7 +604,7 @@ function PerformanceBarChart({
             maxBarSize={alternateLabels ? 36 : 52}
             isAnimationActive={false}
           >
-            {bars.map((entry) => (
+            {bars.map((entry, index) => (
               <Cell
                 key={`above-${entry.label}`}
                 fill={
@@ -571,8 +612,40 @@ function PerformanceBarChart({
                     ? BASE_BAR_COLOR
                     : GAIN_COLOR
                 }
+                fillOpacity={opacityFor(index)}
               />
             ))}
+            <LabelList
+              dataKey="returnPct"
+              content={(props) => {
+                const index = Number(props.index);
+                if (index !== selectedIndex) return null;
+                const bar = bars[index];
+                if (!bar) return null;
+                const left = Number(props.x ?? 0);
+                const width = Number(props.width ?? 0);
+                // Edge bars anchor to their outer side so the label isn't clipped.
+                const isFirst = index === 0;
+                const isLast = index === bars.length - 1;
+                const x = isFirst ? left : isLast ? left + width : left + width / 2;
+                const anchor = isFirst ? 'start' : isLast ? 'end' : 'middle';
+                // The above segment always sits on top of the column.
+                const y = Number(props.y ?? 0);
+                const sign = bar.returnPct > 0 ? '+' : bar.returnPct < 0 ? '−' : '';
+                return (
+                  <text
+                    x={x}
+                    y={y - 8}
+                    textAnchor={anchor}
+                    fontSize={13}
+                    fontWeight={700}
+                    fill={bar.returnPct < 0 ? LOSS_COLOR : GAIN_COLOR}
+                  >
+                    {`${sign}${Math.abs(bar.returnPct).toFixed(2)}%`}
+                  </text>
+                );
+              }}
+            />
           </Bar>
           <Bar
             dataKey="below"
@@ -581,7 +654,7 @@ function PerformanceBarChart({
             maxBarSize={alternateLabels ? 36 : 52}
             isAnimationActive={false}
           >
-            {bars.map((entry) => (
+            {bars.map((entry, index) => (
               <Cell
                 key={`below-${entry.label}`}
                 fill={
@@ -589,6 +662,7 @@ function PerformanceBarChart({
                     ? LOSS_COLOR
                     : BASE_BAR_COLOR
                 }
+                fillOpacity={opacityFor(index)}
               />
             ))}
           </Bar>
